@@ -1,0 +1,11 @@
+[project]
+name = "camera-stream"
+version = "0.2.0"
+requires-python = "==3.9.*"
+dependencies = [
+    "numpy<2",
+  "flask>=3.0.0",
+  "opencv-python-headless>=4.8.0",
+  "gunicorn>=21.2.0",
+    "pycoral"
+]

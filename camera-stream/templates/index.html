@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Coral Camera Console</title>
+  <link rel="stylesheet" href="/static/styles.css"/>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="dot" id="statusDot" aria-label="status"></div>
+      <div>
+        <div class="title">Coral Camera Console</div>
+        <div class="subtitle">Device: {{ device }} · {{ width }}×{{ height }} · Target {{ fps_target }} FPS</div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="btnSnapshot">Snapshot</button>
+      <button class="btn" id="btnFullscreen">Fullscreen</button>
+      <button class="btn secondary" id="btnRefresh">Refresh</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card videoCard">
+      <div class="cardHeader">
+        <div class="cardTitle">Live Stream</div>
+        <div class="meta">
+          <span id="fpsMeasured">--</span> FPS ·
+          <span id="age">--</span>s age
+        </div>
+      </div>
+
+      <div class="videoWrap" id="videoWrap">
+        <img id="stream" src="/video_feed" alt="Live stream"/>
+        <canvas id="overlay"></canvas>
+
+        <div class="overlayBar">
+            <label class="toggle">
+            <input type="checkbox" id="toggleOverlay" checked />
+            <span>Overlay</span>
+            </label>
+
+            <label class="toggle">
+                <input type="checkbox" id="toggleLabels" checked />
+                <span>Labels</span>
+            </label>
+
+            <label class="toggle">
+                <span>Poll</span>
+                    <select id="pollRateDet" class="select compact">
+                    <option value="250">250ms</option>
+                    <option value="400" selected>400ms</option>
+                    <option value="500">500ms</option>
+                    <option value="750">750ms</option>
+                    <option value="1000">1000ms</option>
+                </select>
+            </label>
+
+        <button class="btn compact" id="btnClear">Clear</button>
+        </div>
+    </div>
+
+      <div class="cardFooter">
+        <div class="hint">Tip: if the stream stalls, press Refresh. Use Snapshot to download a frame.</div>
+        <div class="pill" id="errPill" hidden></div>
+      </div>
+    </section>
+
+    <aside class="card">
+      <div class="cardHeader">
+        <div class="cardTitle">System</div>
+      </div>
+
+      <div class="kv">
+        <div class="k">Endpoint</div><div class="v"><code>/video_feed</code></div>
+        <div class="k">Health</div><div class="v"><code>/health</code></div>
+        <div class="k">Snapshot</div><div class="v"><code>/snapshot.jpg</code></div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="controls">
+        <label class="lbl">Auto health poll</label>
+        <select id="pollRateHealth" class="select">
+          <option value="500">0.5s</option>
+          <option value="1000" selected>1.0s</option>
+          <option value="2000">2.0s</option>
+          <option value="5000">5.0s</option>
+        </select>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="small">
+        If you later want lower latency, move to WebRTC. For now MJPEG is the fastest path to “working and visible.”
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
