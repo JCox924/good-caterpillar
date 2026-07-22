@@ -2,3 +2,10 @@ node_modules/
 dist/
 local.settings.json
 *.js.map
+.env
+test_azure.py
+**/local.settings.json
+.azurite/
+**/__pycache__/
+*.pyc
+*.zip
