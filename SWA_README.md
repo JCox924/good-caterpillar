@@ -252,6 +252,49 @@ real SWA auth — no live GitHub app needed. Open http://localhost:4280.
   a one-time content-type rewrite.
 - Note: the `events` table currently has just the one Phase 1 test row, while
   the `clips` container already has many real clips — the device uploads clips
-  but does not yet `POST`/`PATCH` events to the API. Until it does, the app will
-  show only events created via the API. Wiring the device to call the ingest
-  endpoints is separate (device-side) work.
+  but does not yet `POST`/`PATCH` events to the API. This is now wired up — see
+  *Device → backend (event poster)* below.
+
+---
+
+# Device → backend (event poster)
+
+`camera-stream/event_poster.py` is the device→backend link that makes real
+detection events show up in the app. It's wired into the existing event state
+machine in `app.py`:
+
+- **On event start (IDLE→RECORDING):** mints a UUID `eventId` and `POST`s
+  `{eventId, deviceId, startTs, labels, maxScore}` to `{BACKEND_URL}/api/events`
+  with header `x-device-key: {BACKEND_API_KEY}`. Fires immediately so the app
+  sees the event as soon as motion starts.
+- **On clip-upload confirmed:** `PATCH`es `{BACKEND_URL}/api/events/{eventId}`
+  with `{endTs, duration, clipBlobName}` and headers `x-device-key` +
+  `x-device-id: {deviceId}` (the PATCH route needs the deviceId, per Phase 1).
+  `clipBlobName` is the exact path the uploader wrote, so the app's clip
+  endpoint resolves it.
+
+How the two calls stay correlated and safe:
+
+- The uploader (`uploader.py`) calls back into the poster via a new
+  `on_uploaded(finalized, blob_name)` hook **only after** the blob is confirmed
+  in storage, carrying the real blob name. So the PATCH never runs before the
+  clip exists.
+- `eventId` is matched from start→finalize by `FinalizedEvent.start_ts` (stable
+  and unique per event). If the POST failed, the PATCH is skipped (the row was
+  never created; the clip is still safely in Blob).
+- All HTTP runs on the poster's **own worker thread** (queue-backed, stdlib
+  `urllib`, short timeout) — a slow/hung backend never stalls inference or
+  blocks the next clip upload. Failures are logged, never raised. A single
+  serial worker also guarantees each event's POST is sent before its PATCH.
+
+**New device variables** (balena device variables; posting is skipped if unset):
+
+| Variable | Purpose |
+| --- | --- |
+| `BACKEND_URL` | Deployed SWA base URL, e.g. `https://<name>.azurestaticapps.net` |
+| `BACKEND_API_KEY` | Must match `DEVICE_INGEST_KEY` in the SWA app settings |
+| `BACKEND_TIMEOUT` | Optional HTTP timeout in seconds (default 5) |
+
+Observability: the device's `GET /events` status endpoint now also reports
+`backend_enabled`, `backend_posts_ok/failed`, `backend_patches_ok/failed`,
+`backend_pending`, and `backend_last_error`.

@@ -19,7 +19,7 @@ import queue
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 
 def _log(msg: str) -> None:
@@ -36,6 +36,7 @@ class Uploader:
         clips_dir: str = "/app/clips",
         max_pending: int = 5,
         max_retries: int = 3,
+        on_uploaded: Optional[Callable[[Any, str], None]] = None,
     ) -> None:
         self.account_url = account_url
         self.container = container
@@ -44,6 +45,10 @@ class Uploader:
         self.clips_dir = clips_dir
         self.max_pending = int(max_pending)
         self.max_retries = int(max_retries)
+        # Called with (finalized, blob_name) after a clip is confirmed in Blob,
+        # so the event poster can PATCH the row with the real clip path. Runs on
+        # the uploader thread; the callback must not raise (it's guarded below).
+        self._on_uploaded = on_uploaded
 
         self._q: "queue.Queue" = queue.Queue()
         self._client = None
@@ -175,6 +180,13 @@ class Uploader:
                     self.last_status = "ok"
                     self.last_error = None
                 _log(f"uploaded {blob_name} (attempt {attempt})")
+                # Hand the confirmed blob path back so the event poster can link
+                # it to the row. Guarded: a poster hiccup must not affect upload.
+                if self._on_uploaded is not None:
+                    try:
+                        self._on_uploaded(finalized, blob_name)
+                    except Exception as e:
+                        _log(f"on_uploaded callback error: {e}")
                 self._drop(path)
                 return
             except Exception as e:

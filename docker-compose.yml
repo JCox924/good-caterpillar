@@ -49,6 +49,11 @@ services:
       # AZURE_SAS_TOKEN has no default; set it on the device (or BLOB_SAS_TOKEN).
       - AZURE_STORAGE_ACCOUNT_URL=https://coralcam.blob.core.windows.net
       - AZURE_STORAGE_CONTAINER=clips
+      # Backend events API (device -> Static Web App). Supplied as balena device
+      # variables (no defaults; posting is skipped if unset):
+      #   BACKEND_URL      deployed SWA base URL, e.g. https://<name>.azurestaticapps.net
+      #   BACKEND_API_KEY  must match DEVICE_INGEST_KEY in the SWA app settings
+      #   BACKEND_TIMEOUT  optional HTTP timeout in seconds (default 5)
     labels:
       io.balena.features.kernel-modules: "1"
       io.balena.features.sysfs: "1"

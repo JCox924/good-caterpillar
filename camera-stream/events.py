@@ -131,7 +131,11 @@ class EventManager:
         if self._consec >= self.start_frames:
             self._begin(ts, triggers)
             result.started = True
-            result.start_meta = {"start_ts": self._event_start_ts}
+            result.start_meta = {
+                "start_ts": self._event_start_ts,
+                "labels": sorted(self._labels_seen),
+                "max_score": self._max_score,
+            }
 
     def _tick_recording(self, ts, triggers, has_trigger, result) -> None:
         if has_trigger:
@@ -146,7 +150,11 @@ class EventManager:
             if has_trigger:
                 self._begin(ts, triggers)
                 result.started = True
-                result.start_meta = {"start_ts": self._event_start_ts}
+                result.start_meta = {
+                    "start_ts": self._event_start_ts,
+                    "labels": sorted(self._labels_seen),
+                    "max_score": self._max_score,
+                }
             else:
                 self._enter_cooldown(ts)
             return

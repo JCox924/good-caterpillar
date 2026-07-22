@@ -13,6 +13,7 @@ from pycoral.adapters import common, detect
 from flask import Flask, Response, jsonify, render_template, request
 
 from events import EventManager
+from event_poster import EventPoster
 from recorder import Recorder
 from tracker import Tracker
 from uploader import Uploader
@@ -88,6 +89,16 @@ for _name, _val in (
               f"uploads will be disabled.")
 
 # -----------------------------
+# Backend events API (device -> Static Web App)
+# -----------------------------
+# BACKEND_URL: deployed SWA base URL, e.g. https://<name>.azurestaticapps.net
+# BACKEND_API_KEY: must match DEVICE_INGEST_KEY in the SWA Application settings.
+# Missing either disables posting (the poster logs it); recording still works.
+BACKEND_URL = os.getenv("BACKEND_URL")
+BACKEND_API_KEY = os.getenv("BACKEND_API_KEY")
+BACKEND_TIMEOUT = float(os.getenv("BACKEND_TIMEOUT", "5"))
+
+# -----------------------------
 # Shared state
 # -----------------------------
 _lock = threading.Lock()
@@ -115,12 +126,21 @@ def _get_latest_jpeg() -> Optional[bytes]:
 
 
 # event / recording / upload components (single instances, wired in infer worker)
+# Poster is constructed first so the uploader can hand confirmed blob names back
+# to it via the on_uploaded callback (for the finalize PATCH).
+_poster = EventPoster(
+    backend_url=BACKEND_URL,
+    api_key=BACKEND_API_KEY,
+    device_id=DEVICE_NAME,
+    timeout=BACKEND_TIMEOUT,
+)
 _uploader = Uploader(
     account_url=AZURE_STORAGE_ACCOUNT_URL,
     container=AZURE_STORAGE_CONTAINER,
     sas_token=AZURE_SAS_TOKEN,
     device_name=DEVICE_NAME,
     clips_dir=CLIPS_DIR,
+    on_uploaded=_poster.on_clip_uploaded,
 )
 _recorder = Recorder(
     get_latest_jpeg=_get_latest_jpeg,
@@ -420,7 +440,16 @@ def _infer_worker() -> None:
                 if result.finalized is not None:
                     _recorder.end_event(result.finalized)
                 if result.started:
-                    _recorder.begin_event(result.start_meta)
+                    meta = result.start_meta or {}
+                    # POST the event start immediately (non-blocking: the poster
+                    # only enqueues). The matching PATCH fires later, after the
+                    # uploader confirms the clip, via _poster.on_clip_uploaded.
+                    _poster.on_event_start(
+                        start_ts=meta.get("start_ts", now),
+                        labels=meta.get("labels", []),
+                        max_score=meta.get("max_score", 0.0),
+                    )
+                    _recorder.begin_event(meta)
             except Exception as e:
                 _set_err(f"Event manager error: {e}")
 
@@ -440,6 +469,7 @@ def _start_workers_impl() -> None:
     if ENABLE_RECORDING and not _recording_threads_started:
         threading.Thread(target=_uploader.run, daemon=True).start()
         threading.Thread(target=_recorder.run, daemon=True).start()
+        threading.Thread(target=_poster.run, daemon=True).start()
         _recording_threads_started = True
 
 
@@ -577,6 +607,7 @@ def events():
     rec = _recorder.status()
     up = _uploader.status()
     trk = _tracker.status()
+    post = _poster.status()
     return jsonify({
         "enable_recording": ENABLE_RECORDING,
         "state": ev["state"],
@@ -592,6 +623,13 @@ def events():
         "pending_queue_size": up["pending_queue_size"],
         "pending_on_disk": up["pending_on_disk"],
         "uploader_enabled": up["enabled"],
+        "backend_enabled": post["enabled"],
+        "backend_posts_ok": post["posts_ok"],
+        "backend_posts_failed": post["posts_failed"],
+        "backend_patches_ok": post["patches_ok"],
+        "backend_patches_failed": post["patches_failed"],
+        "backend_pending": post["pending"],
+        "backend_last_error": post["last_error"],
         "trigger_labels": TRIGGER_LABELS,
     })
 
