@@ -149,16 +149,27 @@ class Uploader:
             self._set_status("dropped", f"clip vanished before upload: {path}")
             return
 
+        from azure.storage.blob import ContentSettings  # lazy import
+
         ext = os.path.splitext(path)[1] or ".mp4"
         blob_name = self._blob_name(finalized, ext)
         metadata = self._blob_metadata(finalized)
+        # Tag the blob so browsers play it inline in a <video> element; without
+        # this the blob defaults to application/octet-stream and is treated as
+        # a download. Applies to new clips only.
+        content_settings = ContentSettings(content_type="video/mp4")
 
         delay = 1.0
         for attempt in range(1, self.max_retries + 1):
             try:
                 with open(path, "rb") as fh:
                     # SAS is create+write scoped -> no overwrite.
-                    self._client.upload_blob(name=blob_name, data=fh, metadata=metadata)
+                    self._client.upload_blob(
+                        name=blob_name,
+                        data=fh,
+                        metadata=metadata,
+                        content_settings=content_settings,
+                    )
                 with self._lock:
                     self.uploaded_count += 1
                     self.last_status = "ok"
