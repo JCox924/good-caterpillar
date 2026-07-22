@@ -1,0 +1,15 @@
+{
+  "name": "@coralcam/shared",
+  "version": "1.0.0",
+  "description": "Shared TypeScript types for the CoralCam SWA (API + PWA).",
+  "private": true,
+  "type": "commonjs",
+  "types": "types.ts",
+  "main": "types.ts",
+  "exports": {
+    ".": {
+      "types": "./types.ts",
+      "default": "./types.ts"
+    }
+  }
+}

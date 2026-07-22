@@ -1,0 +1,16 @@
+{
+  "$schema": "https://aka.ms/azure/static-web-apps-cli/schema",
+  "configurations": {
+    "coralcam": {
+      "appLocation": "app",
+      "apiLocation": "api",
+      "outputLocation": "dist",
+      "appDevserverUrl": "http://localhost:5173",
+      "apiLanguage": "node",
+      "apiVersion": "20",
+      "run": "npm app run dev",
+      "appBuildCommand": "npm app run build",
+      "apiBuildCommand": "npm --prefix api run build"
+    }
+  }
+}

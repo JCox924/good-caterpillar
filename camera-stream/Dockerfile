@@ -33,7 +33,11 @@ RUN pip3 install --no-cache-dir \
     "gunicorn" \
     "requests" \
     "pillow" \
-    "opencv-python-headless"
+    "opencv-python-headless" \
+    "azure-storage-blob"
+
+# On-disk working dir for recorded clips (NOT a tmpfs/RAM path).
+RUN mkdir -p /app/clips
 
 COPY . .
 

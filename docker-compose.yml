@@ -10,8 +10,6 @@ services:
       - "video"
       - "plugdev"
     devices:
-      - "/dev/video0:/dev/video0"
-      - "/dev/vchiq:/dev/vchiq"
       - "/dev/apex_0:/dev/apex_0"
     ports:
       - "80:8080"
@@ -27,6 +25,30 @@ services:
       - LABELS_PATH=/app/models/labels.txt
       - ENABLE_INFERENCE=1
       - ENABLE_CAMERA=1
+      - SCORE_THRESH=0.5
+      # CSI sensor mounts portrait; rotate upright (cw|ccw|180|none)
+      - FRAME_ROTATION=cw
+      # Event state machine
+      - ENABLE_RECORDING=1
+      - TRIGGER_LABELS=person,car,truck,bicycle
+      - EVENT_START_FRAMES=3
+      - EVENT_END_SECONDS=5
+      - EVENT_COOLDOWN_SECONDS=10
+      - EVENT_MAX_SECONDS=60
+      # Motion gating — events fire on movement, not mere presence.
+      # MOTION_THRESHOLD is displacement as a fraction of frame width.
+      - MOTION_THRESHOLD=0.04
+      - MOTION_WINDOW_SECONDS=1.5
+      - TRACK_IOU_MATCH=0.3
+      - TRACK_TTL_SECONDS=2.0
+      # Recorder
+      - PREROLL_SECONDS=3
+      - CLIP_FPS=15
+      - CLIPS_DIR=/app/clips
+      # Azure Blob upload — SAS token supplied as a balena device variable.
+      # AZURE_SAS_TOKEN has no default; set it on the device (or BLOB_SAS_TOKEN).
+      - AZURE_STORAGE_ACCOUNT_URL=https://coralcam.blob.core.windows.net
+      - AZURE_STORAGE_CONTAINER=clips
     labels:
       io.balena.features.kernel-modules: "1"
       io.balena.features.sysfs: "1"

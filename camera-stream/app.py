@@ -12,6 +12,11 @@ from pycoral.utils import edgetpu
 from pycoral.adapters import common, detect
 from flask import Flask, Response, jsonify, render_template, request
 
+from events import EventManager
+from recorder import Recorder
+from tracker import Tracker
+from uploader import Uploader
+
 # -----------------------------
 # Config
 # -----------------------------
@@ -29,8 +34,58 @@ JPEG_QUALITY = int(os.getenv("JPEG_QUALITY", "80"))
 
 MODEL_PATH = os.getenv("MODEL_PATH", "/app/models/test_model.tflite")
 LABELS_PATH = os.getenv("LABELS_PATH", "/app/models/labels.txt")
-SCORE_THRESH = float(os.getenv("SCORE_THRESH", "0.4"))
+SCORE_THRESH = float(os.getenv("SCORE_THRESH", "0.5"))
 INFER_EVERY_MS = int(os.getenv("INFER_EVERY_MS", "400"))
+
+# The Coral MIPI-CSI sensor mounts portrait, so raw frames are rotated 90deg.
+# Rotate in the capture path so both the MJPEG stream and the recorder get
+# upright frames. Configurable so the direction can be verified without a
+# code change: cw | ccw | 180 | none.
+FRAME_ROTATION = os.getenv("FRAME_ROTATION", "ccw").strip().lower()
+
+# -----------------------------
+# Event / recording / upload config
+# -----------------------------
+TRIGGER_LABELS = [
+    s.strip() for s in os.getenv("TRIGGER_LABELS", "person,car,truck,bicycle").split(",")
+    if s.strip()
+]
+EVENT_START_FRAMES = int(os.getenv("EVENT_START_FRAMES", "3"))
+EVENT_END_SECONDS = float(os.getenv("EVENT_END_SECONDS", "5"))
+EVENT_COOLDOWN_SECONDS = float(os.getenv("EVENT_COOLDOWN_SECONDS", "10"))
+EVENT_MAX_SECONDS = float(os.getenv("EVENT_MAX_SECONDS", "60"))
+
+# -----------------------------
+# Motion gating config
+# -----------------------------
+# The event trigger is gated on motion, not mere presence: a stationary trigger
+# object (parked car, trash can) must not generate repeated clips. All tunable
+# as balena device variables without a rebuild.
+MOTION_THRESHOLD = float(os.getenv("MOTION_THRESHOLD", "0.04"))
+MOTION_WINDOW_SECONDS = float(os.getenv("MOTION_WINDOW_SECONDS", "1.5"))
+TRACK_IOU_MATCH = float(os.getenv("TRACK_IOU_MATCH", "0.3"))
+TRACK_TTL_SECONDS = float(os.getenv("TRACK_TTL_SECONDS", "2.0"))
+
+PREROLL_SECONDS = float(os.getenv("PREROLL_SECONDS", "3"))
+CLIP_FPS = int(os.getenv("CLIP_FPS", "15"))
+CLIPS_DIR = os.getenv("CLIPS_DIR", "/app/clips")
+
+ENABLE_RECORDING = os.getenv("ENABLE_RECORDING", "1") == "1"
+
+# The three AZURE_* vars have NO defaults; the app logs a clear error if any is
+# missing (fall back to BLOB_SAS_TOKEN, the name used in the local .env).
+AZURE_STORAGE_ACCOUNT_URL = os.getenv("AZURE_STORAGE_ACCOUNT_URL")
+AZURE_STORAGE_CONTAINER = os.getenv("AZURE_STORAGE_CONTAINER", "clips")
+AZURE_SAS_TOKEN = os.getenv("AZURE_SAS_TOKEN") or os.getenv("BLOB_SAS_TOKEN")
+
+for _name, _val in (
+    ("AZURE_STORAGE_ACCOUNT_URL", AZURE_STORAGE_ACCOUNT_URL),
+    ("AZURE_STORAGE_CONTAINER", AZURE_STORAGE_CONTAINER),
+    ("AZURE_SAS_TOKEN", AZURE_SAS_TOKEN),
+):
+    if not _val:
+        print(f"CONFIG ERROR: required env var {_name} is not set — "
+              f"uploads will be disabled.")
 
 # -----------------------------
 # Shared state
@@ -51,6 +106,44 @@ _start_lock = threading.Lock()
 _started = False
 _camera_thread_started = False
 _infer_thread_started = False
+_recording_threads_started = False
+
+
+def _get_latest_jpeg() -> Optional[bytes]:
+    with _lock:
+        return _latest_jpeg
+
+
+# event / recording / upload components (single instances, wired in infer worker)
+_uploader = Uploader(
+    account_url=AZURE_STORAGE_ACCOUNT_URL,
+    container=AZURE_STORAGE_CONTAINER,
+    sas_token=AZURE_SAS_TOKEN,
+    device_name=DEVICE_NAME,
+    clips_dir=CLIPS_DIR,
+)
+_recorder = Recorder(
+    get_latest_jpeg=_get_latest_jpeg,
+    uploader=_uploader,
+    clips_dir=CLIPS_DIR,
+    preroll_seconds=PREROLL_SECONDS,
+    clip_fps=CLIP_FPS,
+)
+_event_mgr = EventManager(
+    trigger_labels=TRIGGER_LABELS,
+    start_frames=EVENT_START_FRAMES,
+    end_seconds=EVENT_END_SECONDS,
+    cooldown_seconds=EVENT_COOLDOWN_SECONDS,
+    max_seconds=EVENT_MAX_SECONDS,
+)
+# Motion gate feeding the state machine's trigger-presence signal.
+_tracker = Tracker(
+    trigger_labels=TRIGGER_LABELS,
+    iou_match=TRACK_IOU_MATCH,
+    ttl_seconds=TRACK_TTL_SECONDS,
+    motion_window_seconds=MOTION_WINDOW_SECONDS,
+    motion_threshold=MOTION_THRESHOLD,
+)
 
 # native modules / inference globals (lazy)
 _cv2 = None
@@ -160,6 +253,24 @@ def _encode_jpeg(frame_bgr) -> bytes:
     return jpg.tobytes()
 
 
+def _rotate_upright(frame):
+    """
+    The CSI sensor mounts portrait, so raw frames arrive rotated 90deg. Rotate
+    here in the capture path so the stream, inference, and recorder all consume
+    upright frames. Direction is env-configurable (verify against the real feed).
+    """
+    if FRAME_ROTATION in ("none", "", "0"):
+        return frame
+    cv2 = _cv2
+    if FRAME_ROTATION in ("cw", "90", "90cw", "clockwise"):
+        return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    if FRAME_ROTATION in ("ccw", "270", "90ccw", "counterclockwise"):
+        return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if FRAME_ROTATION in ("180", "flip"):
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    return frame
+
+
 def _camera_worker() -> None:
     global _latest_frame_bgr, _latest_jpeg, _last_frame_ts, _fps_measured, _frames
 
@@ -178,6 +289,9 @@ def _camera_worker() -> None:
             _set_err("Camera read failed")
             time.sleep(0.2)
             continue
+
+        # Rotate upright before anything else consumes the frame.
+        frame = _rotate_upright(frame)
 
         try:
             jpeg = _encode_jpeg(frame)
@@ -282,11 +396,33 @@ def _infer_worker() -> None:
             })
 
         n += 1
-        fps_infer = n / max(1e-6, (time.time() - t0))
+        now = time.time()
+        fps_infer = n / max(1e-6, (now - t0))
 
         with _lock:
-            _det_state = {"ts": time.time(), "fps_infer": round(fps_infer, 2), "detections": dets}
+            _det_state = {"ts": now, "fps_infer": round(fps_infer, 2), "detections": dets}
             _err = ""
+
+        # Motion gate: update per-object tracks and classify each as moving or
+        # stationary. This runs regardless of ENABLE_RECORDING so /events stays
+        # observable. The state machine is then driven off *moving* triggers
+        # only, not mere presence.
+        _tracker.update(now, dets, W)
+        active_dets = _tracker.active_trigger_detections()
+
+        # Drive the event state machine off the gated (moving-trigger) signal,
+        # then translate any transition into recorder commands. Handle finalize
+        # before start so a force-end+restart closes the old clip before opening
+        # the new one.
+        if ENABLE_RECORDING:
+            try:
+                result = _event_mgr.update(now, active_dets)
+                if result.finalized is not None:
+                    _recorder.end_event(result.finalized)
+                if result.started:
+                    _recorder.begin_event(result.start_meta)
+            except Exception as e:
+                _set_err(f"Event manager error: {e}")
 
 
 def _start_workers_impl() -> None:
@@ -299,6 +435,12 @@ def _start_workers_impl() -> None:
     if ENABLE_INFERENCE and not _infer_thread_started:
         threading.Thread(target=_infer_worker, daemon=True).start()
         _infer_thread_started = True
+
+    global _recording_threads_started
+    if ENABLE_RECORDING and not _recording_threads_started:
+        threading.Thread(target=_uploader.run, daemon=True).start()
+        threading.Thread(target=_recorder.run, daemon=True).start()
+        _recording_threads_started = True
 
 
 @app.before_request
@@ -423,6 +565,35 @@ def detections():
         if not ENABLE_INFERENCE:
             return jsonify({"ts": time.time(), "fps_infer": 0.0, "detections": []})
         return jsonify(_det_state)
+
+
+@app.get("/events")
+def events():
+    """
+    Observability for the event/recording/upload layer — how we verify the
+    pipeline without watching the Azure portal.
+    """
+    ev = _event_mgr.status()
+    rec = _recorder.status()
+    up = _uploader.status()
+    trk = _tracker.status()
+    return jsonify({
+        "enable_recording": ENABLE_RECORDING,
+        "state": ev["state"],
+        "last_event": ev["last_event"],
+        "motion_active": trk["motion_active"],
+        "tracks": trk["tracks"],
+        "recording": rec["recording"],
+        "codec": rec["codec"],
+        "buffered_preroll_frames": rec["buffered_preroll_frames"],
+        "clips_uploaded": up["clips_uploaded"],
+        "last_upload_status": up["last_upload_status"],
+        "last_upload_error": up["last_upload_error"],
+        "pending_queue_size": up["pending_queue_size"],
+        "pending_on_disk": up["pending_on_disk"],
+        "uploader_enabled": up["enabled"],
+        "trigger_labels": TRIGGER_LABELS,
+    })
 
 
 @app.get("/infer_status")

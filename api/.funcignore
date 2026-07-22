@@ -1,0 +1,8 @@
+*.js.map
+.git*
+.vscode
+local.settings.json
+test
+tsconfig.json
+src
+node_modules/@coralcam
